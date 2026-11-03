@@ -112,7 +112,7 @@
 </head>
 <body>
 
-  <!-- reusable logo mark: two interlocked rings -->
+  <!-- reusable logo mark: anel + coração entrelaçados -->
   <svg width="0" height="0" style="position:absolute"><defs>
     <linearGradient id="eloGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0A6EBD"/><stop offset="1" stop-color="#12B886"/>
@@ -123,9 +123,23 @@
     <div class="wrap">
       <nav>
         <a class="logo" href="#top">
-          <svg class="mark" viewBox="0 0 40 40" fill="none">
-            <circle cx="15" cy="20" r="9.5" stroke="#68b6ff" stroke-width="3.2"/>
-            <circle cx="25" cy="20" r="9.5" stroke="#7fe7c4" stroke-width="3.2"/>
+          <svg class="mark" viewBox="5.5 2.78 89 89" fill="none">
+            <defs>
+              <!-- no cruzamento de baixo o coração passa por cima: recorta o anel -->
+              <clipPath id="hCutBottom"><circle cx="48.31" cy="59.83" r="11.2"/></clipPath>
+              <mask id="hMaskRing" maskUnits="userSpaceOnUse" x="-100" y="-100" width="400" height="400">
+                <rect x="-100" y="-100" width="400" height="400" fill="#fff"/>
+                <g clip-path="url(#hCutBottom)"><path d="M62 70.36 C46.4 59.44 36 50.08 36 39.16 C36 29.28 43.28 23.56 51.08 23.56 C56.28 23.56 59.92 26.68 62 30.84 C64.08 26.68 67.72 23.56 72.92 23.56 C80.72 23.56 88 29.28 88 39.16 C88 50.08 77.6 59.44 62 70.36 Z" fill="none" stroke="#000" stroke-width="11.4" stroke-linejoin="round"/></g>
+              </mask>
+              <!-- no cruzamento de cima quem passa por cima é o anel: recorta o coração -->
+              <clipPath id="hCutTop"><circle cx="36.77" cy="33.9" r="11.2"/></clipPath>
+              <mask id="hMaskHeart" maskUnits="userSpaceOnUse" x="-100" y="-100" width="400" height="400">
+                <rect x="-100" y="-100" width="400" height="400" fill="#fff"/>
+                <g clip-path="url(#hCutTop)"><circle cx="31" cy="52" r="19" fill="none" stroke="#000" stroke-width="11.4"/></g>
+              </mask>
+            </defs>
+            <circle cx="31" cy="52" r="19" mask="url(#hMaskRing)" stroke="#68b6ff" stroke-width="7"/>
+            <path d="M62 70.36 C46.4 59.44 36 50.08 36 39.16 C36 29.28 43.28 23.56 51.08 23.56 C56.28 23.56 59.92 26.68 62 30.84 C64.08 26.68 67.72 23.56 72.92 23.56 C80.72 23.56 88 29.28 88 39.16 C88 50.08 77.6 59.44 62 70.36 Z" mask="url(#hMaskHeart)" stroke="#7fe7c4" stroke-width="7" stroke-linejoin="round"/>
           </svg>
           <div><b>Elo</b><span>O elo do <b>cuidado</b></span></div>
         </a>
@@ -308,9 +322,21 @@
   <footer>
     <div class="wrap">
       <a class="logo" href="#top" style="color:var(--ink)">
-        <svg class="mark" viewBox="0 0 40 40" fill="none">
-          <circle cx="15" cy="20" r="9.5" stroke="#0A6EBD" stroke-width="3.2"/>
-          <circle cx="25" cy="20" r="9.5" stroke="#12B886" stroke-width="3.2"/>
+        <svg class="mark" viewBox="5.5 2.78 89 89" fill="none">
+          <defs>
+            <clipPath id="fCutBottom"><circle cx="48.31" cy="59.83" r="11.2"/></clipPath>
+            <mask id="fMaskRing" maskUnits="userSpaceOnUse" x="-100" y="-100" width="400" height="400">
+              <rect x="-100" y="-100" width="400" height="400" fill="#fff"/>
+              <g clip-path="url(#fCutBottom)"><path d="M62 70.36 C46.4 59.44 36 50.08 36 39.16 C36 29.28 43.28 23.56 51.08 23.56 C56.28 23.56 59.92 26.68 62 30.84 C64.08 26.68 67.72 23.56 72.92 23.56 C80.72 23.56 88 29.28 88 39.16 C88 50.08 77.6 59.44 62 70.36 Z" fill="none" stroke="#000" stroke-width="11.4" stroke-linejoin="round"/></g>
+            </mask>
+            <clipPath id="fCutTop"><circle cx="36.77" cy="33.9" r="11.2"/></clipPath>
+            <mask id="fMaskHeart" maskUnits="userSpaceOnUse" x="-100" y="-100" width="400" height="400">
+              <rect x="-100" y="-100" width="400" height="400" fill="#fff"/>
+              <g clip-path="url(#fCutTop)"><circle cx="31" cy="52" r="19" fill="none" stroke="#000" stroke-width="11.4"/></g>
+            </mask>
+          </defs>
+          <circle cx="31" cy="52" r="19" mask="url(#fMaskRing)" stroke="#0A6EBD" stroke-width="7"/>
+          <path d="M62 70.36 C46.4 59.44 36 50.08 36 39.16 C36 29.28 43.28 23.56 51.08 23.56 C56.28 23.56 59.92 26.68 62 30.84 C64.08 26.68 67.72 23.56 72.92 23.56 C80.72 23.56 88 29.28 88 39.16 C88 50.08 77.6 59.44 62 70.36 Z" mask="url(#fMaskHeart)" stroke="#12B886" stroke-width="7" stroke-linejoin="round"/>
         </svg>
         <div><b>Elo</b><span>O elo do <b>cuidado</b></span></div>
       </a>
