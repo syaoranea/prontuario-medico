@@ -32,6 +32,9 @@ const RequireRole: React.FC<{ papeis: Papel[]; children: React.ReactNode }> = ({
 // Papéis que compõem a equipe clínica (podem editar dados clínicos).
 const EQUIPE_CLINICA: Papel[] = ['tecnico', 'enfermeiro', 'medico', 'admin'];
 const GESTAO: Papel[] = ['enfermeiro', 'medico', 'admin'];
+// Todos menos o técnico. Esconder o item do menu não basta: sem fechar a rota,
+// bastaria digitar a URL.
+const SEM_TECNICO: Papel[] = ['enfermeiro', 'medico', 'admin', 'familia'];
 
 const TelaCarregando: React.FC = () => (
   <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 text-gray-400">
@@ -74,7 +77,14 @@ const AppGate: React.FC = () => {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/perfil" element={<PerfilPaciente />} />
-          <Route path="/historico" element={<HistoricoMedico />} />
+          <Route
+            path="/historico"
+            element={
+              <RequireRole papeis={SEM_TECNICO}>
+                <HistoricoMedico />
+              </RequireRole>
+            }
+          />
           <Route
             path="/medicamentos"
             element={
@@ -86,7 +96,7 @@ const AppGate: React.FC = () => {
           <Route
             path="/agendamentos"
             element={
-              <RequireRole papeis={EQUIPE_CLINICA}>
+              <RequireRole papeis={GESTAO}>
                 <Agendamentos />
               </RequireRole>
             }
@@ -94,7 +104,14 @@ const AppGate: React.FC = () => {
           {/* Suprimentos: todos veem o estoque; escrever depende do papel (na própria tela e nas regras). */}
           <Route path="/suprimentos" element={<Suprimentos />} />
           <Route path="/metricas" element={<Metricas />} />
-          <Route path="/documentos" element={<Documentos />} />
+          <Route
+            path="/documentos"
+            element={
+              <RequireRole papeis={SEM_TECNICO}>
+                <Documentos />
+              </RequireRole>
+            }
+          />
           <Route
             path="/profissionais"
             element={

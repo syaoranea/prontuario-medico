@@ -9,6 +9,9 @@ import { Papel, PAPEL_LABEL, useAuth } from '../config/auth/authContext';
 
 const EQUIPE_CLINICA: Papel[] = ['tecnico', 'enfermeiro', 'medico', 'admin'];
 const GESTAO: Papel[] = ['enfermeiro', 'medico', 'admin'];
+// Telas que o técnico não acessa, mas a família sim: prontuário e arquivos do
+// paciente. O técnico fica com o que é do plantão dele.
+const SEM_TECNICO: Papel[] = ['enfermeiro', 'medico', 'admin', 'familia'];
 
 const Sidebar: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -22,12 +25,12 @@ const Sidebar: React.FC = () => {
   const menuItems: { path: string; icon: React.ReactNode; label: string; papeis?: Papel[] }[] = [
     { path: '/', icon: <Home size={20} />, label: 'Dashboard' },
     { path: '/perfil', icon: <User size={20} />, label: 'Perfil' },
-    { path: '/historico', icon: <FileText size={20} />, label: 'Histórico' },
+    { path: '/historico', icon: <FileText size={20} />, label: 'Histórico', papeis: SEM_TECNICO },
     { path: '/medicamentos', icon: <Pill size={20} />, label: 'Medicamentos', papeis: EQUIPE_CLINICA },
     { path: '/suprimentos', icon: <Package size={20} />, label: 'Suprimentos' },
-    { path: '/agendamentos', icon: <Calendar size={20} />, label: 'Agendamentos', papeis: EQUIPE_CLINICA },
+    { path: '/agendamentos', icon: <Calendar size={20} />, label: 'Agendamentos', papeis: GESTAO },
     { path: '/metricas', icon: <LineChart size={20} />, label: 'Métricas' },
-    { path: '/documentos', icon: <FolderClosed size={20} />, label: 'Documentos' },
+    { path: '/documentos', icon: <FolderClosed size={20} />, label: 'Documentos', papeis: SEM_TECNICO },
     { path: '/profissionais', icon: <Users size={20} />, label: 'Profissionais', papeis: GESTAO },
     { path: '/rotina', icon: <Heart size={20} />, label: 'Rotina Home Care' },
     { path: '/escala', icon: <Calendar size={20} />, label: 'Escala' },
