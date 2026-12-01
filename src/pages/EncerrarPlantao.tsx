@@ -15,11 +15,8 @@ import {
   EscalaItem, Folga, TrocaPlantao, Turno, escaladosEm, rotuloTurno,
 } from '../utils/escala';
 import { plantaoDeAgora } from '../utils/plantao';
+import { enviarAnexoPlantao, envioConfigurado } from '../utils/upload';
 import CalendarioPlantoes from '../components/CalendarioPlantoes';
-
-// Endpoint do seu API Gateway que devolve uma URL pré-assinada do S3.
-// Configure em .env (local) e nas Environment Variables do Vercel.
-const S3_UPLOAD_URL = import.meta.env.VITE_S3_UPLOAD_URL as string | undefined;
 
 const MAX_ANEXOS = 5;
 
@@ -144,43 +141,9 @@ const EncerrarPlantao: React.FC = () => {
   };
 
   // ── Envio ───────────────────────────────────────────────────────────────────
-  const enviarArquivo = async (arquivo: File, indice: number): Promise<string> => {
-    const contentType = arquivo.type || 'image/jpeg';
-    const nomeArquivo =
-      `relatorios-plantao/${dataPlantao}_${turnoPlantao}` +
-      `_${(perfil?.nome || 'tecnico').replace(/\s+/g, '-')}_${indice + 1}` +
-      `_${Date.now()}.${contentType.includes('pdf') ? 'pdf' : 'jpg'}`;
-
-    let resp: Response;
-    try {
-      resp = await fetch(S3_UPLOAD_URL!, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileName: nomeArquivo, contentType, tecnico: perfil?.nome ?? '' }),
-      });
-    } catch {
-      throw new Error('Não foi possível falar com o servidor de envio. Se a internet está boa, é bloqueio de CORS no API Gateway.');
-    }
-    if (!resp.ok) throw new Error(`O servidor de envio respondeu ${resp.status}.`);
-
-    const dados = await resp.json().catch(() => ({} as Record<string, string>));
-    const uploadUrl: string | undefined = dados.uploadUrl || dados.url;
-    if (!uploadUrl) throw new Error('O servidor respondeu, mas não mandou o endereço de upload (uploadUrl).');
-
-    let up: Response;
-    try {
-      up = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType }, body: arquivo });
-    } catch {
-      throw new Error('A foto não chegou ao armazenamento. Quase sempre é CORS do bucket S3 não liberado para este aplicativo.');
-    }
-    if (!up.ok) throw new Error(`O armazenamento recusou a foto (${up.status}).`);
-
-    return nomeArquivo;
-  };
-
   const encerrarPlantao = async () => {
     if (anexos.length === 0) { notificar('erro', 'Anexe ao menos o relatório do plantão.'); return; }
-    if (!S3_UPLOAD_URL) { notificar('erro', 'Envio indisponível. Avise o administrador.'); return; }
+    if (!envioConfigurado()) { notificar('erro', 'Envio indisponível. Avise o administrador.'); return; }
     if (!user) return;
 
     setEnviando(true);
@@ -193,7 +156,12 @@ const EncerrarPlantao: React.FC = () => {
       const caminhos: string[] = [];
       for (let i = 0; i < anexos.length; i++) {
         etapa = `Enviando anexo ${i + 1} de ${anexos.length}`;
-        caminhos.push(await enviarArquivo(anexos[i].arquivo, i));
+        caminhos.push(await enviarAnexoPlantao(anexos[i].arquivo, {
+          data: dataPlantao,
+          turno: turnoPlantao,
+          tecnicoNome: perfil?.nome ?? '',
+          indice: i + 1,
+        }));
         setProgresso({ feitos: i + 1, total: anexos.length });
       }
 

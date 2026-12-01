@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Moon, RefreshCw, Sun } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Moon, RefreshCw, Sun, Upload } from 'lucide-react';
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { PlantaoEncerrado } from '../interface/interface';
 import { formatarDataBR } from '../utils/datas';
 import { EscalaItem, Folga, TrocaPlantao, Turno, isoDe } from '../utils/escala';
 import { DadosPlantoes, STATUS_PLANTAO, plantoesPendentes, statusPlantao } from '../utils/plantao';
+import { useAuth } from '../config/auth/authContext';
+import EnvioLotePlantoes from './EnvioLotePlantoes';
 
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -28,8 +30,14 @@ interface CalendarioPlantoesProps {
 const CalendarioPlantoes: React.FC<CalendarioPlantoesProps> = ({
   escala, folgas, trocas, recarregar = 0, onSelecionar, mostrarPendencias = true,
 }) => {
+  const { temPapel } = useAuth();
+  const admin = temPapel(['admin']);
+
   const [encerrados, setEncerrados] = useState<Record<string, PlantaoEncerrado>>({});
   const [carregando, setCarregando] = useState(true);
+  const [loteAberto, setLoteAberto] = useState(false);
+  // Recarga interna, para o lote atualizar o calendário sem depender do pai.
+  const [recargaLocal, setRecargaLocal] = useState(0);
 
   const hoje = new Date();
   const [refMes, setRefMes] = useState(new Date(hoje.getFullYear(), hoje.getMonth(), 1));
@@ -51,7 +59,7 @@ const CalendarioPlantoes: React.FC<CalendarioPlantoesProps> = ({
       }
     })();
     return () => { vivo = false; };
-  }, [recarregar]);
+  }, [recarregar, recargaLocal]);
 
   const dados: DadosPlantoes = useMemo(
     () => ({ escala, folgas, trocas, encerrados: new Set(Object.keys(encerrados)) }),
@@ -139,10 +147,22 @@ const CalendarioPlantoes: React.FC<CalendarioPlantoesProps> = ({
 
       {mostrarPendencias && !carregando && pendencias.length > 0 && (
         <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-4">
-          <p className="text-sm font-semibold text-red-700 flex items-center gap-1.5 mb-2">
-            <AlertTriangle size={15} />
-            {pendencias.length} relatório(s) pendente(s) em {MESES[mes]}
-          </p>
+          <div className="flex items-start justify-between gap-2 mb-2">
+            <p className="text-sm font-semibold text-red-700 flex items-center gap-1.5">
+              <AlertTriangle size={15} />
+              {pendencias.length} relatório(s) pendente(s) em {MESES[mes]}
+            </p>
+            {/* Só o admin: é ele que enxerga a pendência e não tem a tela
+                Encerrar Plantão, que é exclusiva do técnico. */}
+            {admin && (
+              <button
+                onClick={() => setLoteAberto(true)}
+                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+              >
+                <Upload size={13} /> Enviar em lote
+              </button>
+            )}
+          </div>
           <div className="space-y-1.5">
             {pendencias.map((p) => (
               <button
@@ -165,6 +185,14 @@ const CalendarioPlantoes: React.FC<CalendarioPlantoesProps> = ({
             ))}
           </div>
         </div>
+      )}
+
+      {loteAberto && admin && (
+        <EnvioLotePlantoes
+          pendentes={pendencias}
+          onFechar={() => setLoteAberto(false)}
+          onConcluido={() => setRecargaLocal((n) => n + 1)}
+        />
       )}
     </div>
   );
