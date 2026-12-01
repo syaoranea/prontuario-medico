@@ -94,6 +94,35 @@ export interface ItemExecucao {
   concluido: boolean;
   observacao: string;
   horarioConcluido?: string;
+  /**
+   * Dupla checagem: a técnica marca `concluido`, o admin confere depois.
+   * São dois carimbos independentes — conferir não altera o que ela marcou,
+   * e salvar o checklist de novo não apaga a conferência.
+   */
+  conferido?: boolean;
+  conferidoPor?: string;
+  conferidoEm?: string;
+}
+
+/**
+ * Uma linha do diário fecal. Cada evacuação é um registro próprio, porque pode
+ * haver mais de uma no mesmo dia. Um registro com `houve: false` é a afirmação
+ * explícita de que o dia passou sem evacuação — diferente de simplesmente não
+ * ter ninguém registrado nada, que é o que acontece quando o dia é esquecido.
+ */
+export interface RegistroFecal {
+  id: string;
+  data: string;  // ISO (YYYY-MM-DD)
+  hora: string;  // HH:MM (vazio quando houve = false)
+  houve: boolean;
+  /** Escala de Bristol, 1 a 7. Só quando houve evacuação. */
+  bristol?: number;
+  quantidade?: 'pequena' | 'media' | 'grande';
+  esforco?: 'sem' | 'pouco' | 'muito';
+  observacao?: string;
+  registradoPor: string;
+  registradoPorNome: string;
+  criadoEm: string;
 }
 
 /**

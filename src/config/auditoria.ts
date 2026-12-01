@@ -23,7 +23,8 @@ export type EntidadeAuditoria =
   | 'plantao'
   | 'suprimento'
   | 'suprimento-movimento'
-  | 'troca-plantao';
+  | 'troca-plantao'
+  | 'diario-fecal';
 
 export const ACAO_LABEL: Record<AcaoAuditoria, string> = {
   criar: 'Criou',
@@ -52,6 +53,7 @@ export const ENTIDADE_LABEL: Record<EntidadeAuditoria, string> = {
   suprimento: 'Suprimento',
   'suprimento-movimento': 'Movimento de estoque',
   'troca-plantao': 'Troca de plantão',
+  'diario-fecal': 'Diário — evacuação',
 };
 
 /**
