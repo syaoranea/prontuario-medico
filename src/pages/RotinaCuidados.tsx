@@ -5,7 +5,7 @@ import {
   Sun, Moon, AlertTriangle, User, Stethoscope, ChevronDown,
   ChevronUp, Clock, X, RefreshCw, Heart, Activity, ScrollText,
   Phone, UserPlus, BadgeCheck, Trophy, Crown, Star, Zap, Gift, Sparkles, Flame, Flag, GripVertical,
-  MessageSquare, Repeat
+  MessageSquare, Repeat, CheckCheck
 } from 'lucide-react';
 import {
   collection, getDocs, addDoc, updateDoc, deleteDoc,
@@ -247,7 +247,7 @@ const RotinaCuidados: React.FC = () => {
   const [dataChecklist, setDataChecklist] = useState(hoje());
   const [turnoChecklist, setTurnoChecklist] = useState<'manha' | 'noite'>('manha');
   const [auxiliarNome, setAuxiliarNome] = useState('');
-  const [checkMap, setCheckMap] = useState<Record<string, { concluido: boolean; observacao: string; horarioConcluido?: string }>>({});
+  const [checkMap, setCheckMap] = useState<Record<string, { concluido: boolean; observacao: string; horarioConcluido?: string; conferido?: boolean; conferidoPor?: string; conferidoEm?: string }>>({});
   const [obsGeral, setObsGeral] = useState('');
   const [execucaoAtualId, setExecucaoAtualId] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
@@ -344,7 +344,14 @@ const RotinaCuidados: React.FC = () => {
         setObsGeral(exec.observacaoGeral);
         const map: typeof checkMap = {};
         exec.itens.forEach(it => {
-          map[it.rotinaItemId] = { concluido: it.concluido, observacao: it.observacao, horarioConcluido: it.horarioConcluido };
+          map[it.rotinaItemId] = {
+            concluido: it.concluido,
+            observacao: it.observacao,
+            horarioConcluido: it.horarioConcluido,
+            conferido: it.conferido,
+            conferidoPor: it.conferidoPor,
+            conferidoEm: it.conferidoEm,
+          };
         });
         setCheckMap(map);
         setChecklistSalvo(true);
@@ -739,6 +746,46 @@ const RotinaCuidados: React.FC = () => {
     setChecklistSalvo(false);
   };
 
+  /**
+   * Dupla checagem do admin. Só vale sobre item que a técnica já marcou —
+   * conferir algo não feito não significa nada.
+   */
+  const toggleConferido = (id: string) => {
+    if (!admin) return;
+    setCheckMap(prev => {
+      const atual = prev[id] ?? { concluido: false, observacao: '' };
+      if (!atual.concluido) return prev;
+      const marcando = !atual.conferido;
+      return {
+        ...prev,
+        [id]: marcando
+          ? { ...atual, conferido: true, conferidoPor: perfil?.nome ?? '—', conferidoEm: new Date().toISOString() }
+          : { ...atual, conferido: false, conferidoPor: undefined, conferidoEm: undefined },
+      };
+    });
+    setChecklistSalvo(false);
+  };
+
+  /** Confere de uma vez tudo que a técnica marcou e ainda não foi conferido. */
+  const conferirTodos = () => {
+    if (!admin) return;
+    const agora = new Date().toISOString();
+    const quem = perfil?.nome ?? '—';
+    setCheckMap(prev => {
+      const novo = { ...prev };
+      itens
+        .filter(i => i.turno === turnoChecklist && i.ativo)
+        .forEach(i => {
+          const atual = novo[i.id];
+          if (atual?.concluido && !atual.conferido) {
+            novo[i.id] = { ...atual, conferido: true, conferidoPor: quem, conferidoEm: agora };
+          }
+        });
+      return novo;
+    });
+    setChecklistSalvo(false);
+  };
+
   const setObsItem = (id: string, obs: string) => {
     setCheckMap(prev => ({ ...prev, [id]: { ...(prev[id] ?? { concluido: false, observacao: '' }), observacao: obs } }));
     setChecklistSalvo(false);
@@ -792,8 +839,13 @@ const RotinaCuidados: React.FC = () => {
           concluido: check?.concluido ?? false,
           observacao: check?.observacao ?? '',
         };
-        // O Firestore rejeita `undefined`: só inclui horarioConcluido quando existe.
+        // O Firestore rejeita `undefined`: só inclui o que existe.
         if (check?.horarioConcluido) registro.horarioConcluido = check.horarioConcluido;
+        if (check?.conferido) {
+          registro.conferido = true;
+          if (check.conferidoPor) registro.conferidoPor = check.conferidoPor;
+          if (check.conferidoEm) registro.conferidoEm = check.conferidoEm;
+        }
         return registro;
       });
 
@@ -855,7 +907,8 @@ const RotinaCuidados: React.FC = () => {
 
   // Criar, editar, excluir e reordenar itens da rotina é exclusivo do admin.
   // Os demais papéis enxergam a rotina apenas para consulta.
-  const podeEditarRotina = modo === 'paciente' && temPapel(['admin']);
+  const admin = temPapel(['admin']);
+  const podeEditarRotina = modo === 'paciente' && admin;
 
   // Histórico: gestão e família veem todos os plantões e a disponibilidade do
   // serviço. O técnico só enxerga os plantões salvos no próprio nome.
@@ -948,7 +1001,8 @@ const RotinaCuidados: React.FC = () => {
       i => i.turno === turnoChecklist && i.ativo && apareceNoChecklist(i, dataChecklist || hoje())
     );
     const concluidos = itensTurno.filter(i => checkMap[i.id]?.concluido).length;
-    return { concluidos, total: itensTurno.length };
+    const conferidos = itensTurno.filter(i => checkMap[i.id]?.concluido && checkMap[i.id]?.conferido).length;
+    return { concluidos, conferidos, total: itensTurno.length };
   };
 
   /** Tarefas esporádicas vencidas, para o aviso no topo da aba Rotina. */
@@ -1015,7 +1069,9 @@ const RotinaCuidados: React.FC = () => {
           { id: 'historico', label: 'Histórico', icon: History },
         ].filter(tab => {
           // Checklist e Técnicos: só admin. Placar: admin e família.
-          if (['checklist', 'tecnicos'].includes(tab.id)) return temPapel(['admin']);
+          if (tab.id === 'tecnicos') return temPapel(['admin']);
+          // Checklist é da técnica: ela faz o check-in do próprio plantão.
+          if (tab.id === 'checklist') return temPapel(['tecnico', 'admin']);
           if (tab.id === 'gamificacao') return temPapel(['admin', 'familia']);
           return true;
         }).map(tab => (
@@ -1178,7 +1234,7 @@ const RotinaCuidados: React.FC = () => {
       )}
 
       {/* ── ABA: CHECKLIST ──────────────────────────────────────────────── */}
-      {abaAtiva === 'checklist' && temPapel(['admin']) && (
+      {abaAtiva === 'checklist' && temPapel(['tecnico', 'admin']) && (
         <div>
           {/* Date + shift + aux name */}
           <div className="bg-white rounded-xl border border-gray-100 p-4 mb-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1259,7 +1315,7 @@ const RotinaCuidados: React.FC = () => {
 
           {/* Progress bar */}
           {(() => {
-            const { concluidos, total } = progressoChecklist();
+            const { concluidos, total, conferidos } = progressoChecklist();
             const pct = total > 0 ? Math.round((concluidos / total) * 100) : 0;
             return (
               <div className="bg-white rounded-xl border border-gray-100 p-4 mb-5">
@@ -1270,6 +1326,23 @@ const RotinaCuidados: React.FC = () => {
                 <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
                   <div className="h-full bg-primary-500 rounded-full transition-all duration-500" style={{ width: `${pct}%` }} />
                 </div>
+
+                {/* Segunda linha: quanto do que foi marcado já passou pela
+                    dupla checagem. Só faz sentido depois que há check-in. */}
+                {concluidos > 0 && (
+                  <p className="text-[11px] text-gray-500 mt-2 flex items-center gap-1.5">
+                    <CheckCheck size={12} className="text-primary-600" />
+                    {conferidos} de {concluidos} conferido(s) pelo administrador
+                    {admin && conferidos < concluidos && (
+                      <button
+                        onClick={conferirTodos}
+                        className="ml-auto text-primary-600 font-semibold hover:underline"
+                      >
+                        Conferir todos
+                      </button>
+                    )}
+                  </p>
+                )}
               </div>
             );
           })()}
@@ -1291,31 +1364,58 @@ const RotinaCuidados: React.FC = () => {
                       return (
                         <div
                           key={item.id}
-                          onDragOver={(e) => { if (dragItemId && dragSecao === secao) { e.preventDefault(); setDragOverId(item.id); } }}
+                          onDragOver={(e) => { if (admin && dragItemId && dragSecao === secao) { e.preventDefault(); setDragOverId(item.id); } }}
                           onDragLeave={() => setDragOverId(prev => (prev === item.id ? null : prev))}
                           onDrop={(e) => {
                             e.preventDefault();
-                            if (dragItemId && dragSecao === secao) reordenarItem(turnoChecklist, secao, dragItemId, item.id);
+                            if (admin && dragItemId && dragSecao === secao) reordenarItem(turnoChecklist, secao, dragItemId, item.id);
                             setDragItemId(null); setDragSecao(null); setDragOverId(null);
                           }}
                           className={`px-4 py-3 transition-colors ${check.concluido ? 'bg-green-50/50' : ''} ${dragOverId === item.id ? 'ring-2 ring-primary-300 ring-inset rounded-lg' : ''} ${dragItemId === item.id ? 'opacity-40' : ''}`}
                         >
                           <div className="flex items-start gap-3">
-                            <span
-                              draggable
-                              onDragStart={() => { setDragItemId(item.id); setDragSecao(secao); }}
-                              onDragEnd={() => { setDragItemId(null); setDragSecao(null); setDragOverId(null); }}
-                              className="mt-0.5 cursor-grab active:cursor-grabbing text-gray-300 hover:text-gray-500 shrink-0"
-                              title="Arraste para reordenar"
-                            >
-                              <GripVertical size={16} />
-                            </span>
+                            {/* Reordenar muda a rotina em si: segue só do admin. */}
+                            {admin && (
+                              <span
+                                draggable
+                                onDragStart={() => { setDragItemId(item.id); setDragSecao(secao); }}
+                                onDragEnd={() => { setDragItemId(null); setDragSecao(null); setDragOverId(null); }}
+                                className="mt-0.5 cursor-grab active:cursor-grabbing text-gray-300 hover:text-gray-500 shrink-0"
+                                title="Arraste para reordenar"
+                              >
+                                <GripVertical size={16} />
+                              </span>
+                            )}
                             <button
                               onClick={() => toggleItem(item.id)}
                               className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-all ${check.concluido ? 'bg-green-500 border-green-500' : 'border-gray-300 hover:border-primary-400'}`}
+                              title="Check-in da técnica"
                             >
                               {check.concluido && <span className="text-white text-xs font-bold">✓</span>}
                             </button>
+
+                            {/* Dupla checagem: carimbo do admin sobre o check da
+                                técnica. Quem não é admin vê o estado, mas não mexe. */}
+                            {check.conferido ? (
+                              <button
+                                onClick={() => toggleConferido(item.id)}
+                                disabled={!admin}
+                                className="mt-0.5 w-5 h-5 rounded-md bg-primary-600 flex items-center justify-center shrink-0 disabled:cursor-default"
+                                title={`Conferido por ${check.conferidoPor ?? '—'}${check.conferidoEm ? ` em ${formatarDataHoraBR(check.conferidoEm)}` : ''}`}
+                              >
+                                <CheckCheck size={13} className="text-white" />
+                              </button>
+                            ) : admin && check.concluido ? (
+                              <button
+                                onClick={() => toggleConferido(item.id)}
+                                className="mt-0.5 w-5 h-5 rounded-md border-2 border-dashed border-primary-300 text-primary-400 hover:border-primary-500 hover:text-primary-600 flex items-center justify-center shrink-0 transition-all"
+                                title="Conferir (dupla checagem)"
+                              >
+                                <CheckCheck size={13} />
+                              </button>
+                            ) : (
+                              <span className="mt-0.5 w-5 h-5 shrink-0" />
+                            )}
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap mb-1">
                                 <span className="text-xs font-mono text-gray-400">{item.horario}</span>
