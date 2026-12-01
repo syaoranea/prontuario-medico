@@ -71,6 +71,11 @@ const Escala: React.FC = () => {
   const [faltaAvisou, setFaltaAvisou] = useState(false);
   const [faltaMotivo, setFaltaMotivo] = useState('');
 
+  // Escalar alguém num turno vazio — formulário inline no modal do dia
+  const [escalarPara, setEscalarPara] = useState<string | null>(null);
+  const [escalarTecnicoId, setEscalarTecnicoId] = useState('');
+  const [salvandoEscalaDia, setSalvandoEscalaDia] = useState(false);
+
   // Troca de plantão — formulário inline no modal do dia
   const [trocaPara, setTrocaPara] = useState<string | null>(null);
   const [trocaComId, setTrocaComId] = useState('');
@@ -344,13 +349,24 @@ const Escala: React.FC = () => {
     const key = `${tecnicoIdDe(item)}_${dataISO}`;
     const atual = folgas[key];
 
-    // Folga só pode ser cancelada até o próprio dia dela. Depois disso o
-    // plantão já passou e o registro vira histórico — mesma lógica da escala,
-    // que não reescreve o passado. Falta é exceção: admin e família precisam
-    // poder corrigir um registro feito por engano.
-    if (!ehFalta(atual) && dataISO < hojeISO) {
-      notificar('erro', `Esta folga era de ${formatarDataBR(dataISO)} e não pode mais ser cancelada.`);
+    // Folga passada é histórico: a equipe só cancela até o próprio dia dela.
+    // O admin passa por cima disso para poder corrigir lançamento errado —
+    // mas confirma antes, porque está mexendo num dia que já aconteceu.
+    const folgaPassada = !ehFalta(atual) && dataISO < hojeISO;
+
+    if (folgaPassada && !admin) {
+      notificar('erro', `Esta folga era de ${formatarDataBR(dataISO)}. Só o administrador pode cancelá-la agora.`);
       return;
+    }
+
+    if (folgaPassada) {
+      const ok = await confirmar({
+        titulo: 'Cancelar folga de um dia que já passou',
+        mensagem: `A folga de ${item.tecnicoNome} em ${formatarDataBR(dataISO)} já aconteceu. Cancelar agora altera o registro daquele dia — o calendário passará a mostrar ${item.tecnicoNome} como escalada.`,
+        textoConfirmar: 'Cancelar mesmo assim',
+        destrutivo: true,
+      });
+      if (!ok) return;
     }
 
     // Cancelar uma folga coberta desfaz o combinado de quem ia substituir.
@@ -465,6 +481,51 @@ const Escala: React.FC = () => {
     } catch (e) {
       console.error('Erro ao desfazer troca:', e);
       notificar('erro', 'Erro ao desfazer a troca.');
+    }
+  };
+
+  /**
+   * Escala alguém só naquele dia, quando o turno está vazio.
+   *
+   * Não precisa de coleção nova: a escala já tem vigência, então um registro
+   * com `inicio = fim = o dia` vale exatamente para ele. Com isso o plantão
+   * extra aparece de graça no calendário, na verificação do Encerrar Plantão e
+   * na conta de relatórios pendentes — tudo já lê pela mesma regra.
+   */
+  const escalarNoDia = async (dataISO: string, turno: 'diurno' | 'noturno', tecnicoId: string) => {
+    const t = tecnicos.find((x) => x.id === tecnicoId);
+    if (!t) { notificar('erro', 'Selecione a técnica.'); return; }
+
+    const dia = Number(dataISO.split('-')[2]);
+    const paridade: 'par' | 'impar' = dia % 2 === 0 ? 'par' : 'impar';
+
+    setSalvandoEscalaDia(true);
+    try {
+      const ref = doc(collection(db, 'escala'));
+      await setDoc(ref, {
+        tecnicoId: t.id,
+        tecnicoNome: t.nome,
+        inicial: iniciaisDe(t.nome),
+        paridade,
+        turno,
+        inicio: dataISO,
+        fim: dataISO, // vale só neste dia
+      });
+      registrar(
+        'criar',
+        'escala',
+        ref.id,
+        `Plantão avulso: ${t.nome} · ${rotuloTurno(turno)} · ${formatarDataBR(dataISO)}`
+      );
+      setEscalarPara(null);
+      setEscalarTecnicoId('');
+      await carregar();
+      notificar('sucesso', `${t.nome} escalada em ${formatarDataBR(dataISO)}.`);
+    } catch (e) {
+      console.error('Erro ao escalar no dia:', e);
+      notificar('erro', 'Erro ao escalar a técnica.');
+    } finally {
+      setSalvandoEscalaDia(false);
     }
   };
 
@@ -824,7 +885,48 @@ const Escala: React.FC = () => {
                         {turno === 'diurno' ? <><Sun size={13} className="text-amber-500" /> Diurno</> : <><Moon size={13} className="text-indigo-400" /> Noturno</>}
                       </h3>
                       {lista.length === 0 ? (
-                        <p className="text-xs text-gray-400">Ninguém escalado neste turno.</p>
+                        <div>
+                          <p className="text-xs text-gray-400">Ninguém escalado neste turno.</p>
+                          {/* Só oferece preencher quando o turno está mesmo vazio:
+                              se alguém entra por troca, ele já está coberto. */}
+                          {admin && entradasNoDia(diaSel, turno).length === 0 && (
+                            escalarPara === turno ? (
+                              <div className="mt-2 space-y-2">
+                                <select
+                                  value={escalarTecnicoId}
+                                  onChange={(ev) => setEscalarTecnicoId(ev.target.value)}
+                                  className="w-full border border-gray-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary-300"
+                                >
+                                  <option value="">Quem vai fazer este plantão?</option>
+                                  {tecnicos.map((t) => <option key={t.id} value={t.id}>{t.nome}</option>)}
+                                </select>
+                                <p className="text-[11px] text-gray-400">
+                                  Vale só para {formatarDataBR(diaSel)} — não muda a escala dos outros dias.
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    onClick={() => escalarNoDia(diaSel, turno, escalarTecnicoId)}
+                                    disabled={salvandoEscalaDia}
+                                    className="flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                                  >
+                                    {salvandoEscalaDia ? <RefreshCw size={13} className="animate-spin" /> : <UserPlus size={13} />}
+                                    Escalar neste dia
+                                  </button>
+                                  <button onClick={() => setEscalarPara(null)} className="px-2 py-1.5 text-xs text-gray-500">
+                                    Cancelar
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                onClick={() => { setEscalarPara(turno); setEscalarTecnicoId(''); }}
+                                className="mt-2 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100"
+                              >
+                                <UserPlus size={14} /> Escalar alguém
+                              </button>
+                            )
+                          )}
+                        </div>
                       ) : (
                         <div className="space-y-2">
                           {lista.map((e) => {
@@ -926,17 +1028,17 @@ const Escala: React.FC = () => {
                                     {folga && folga.cobertoPor && (
                                       <button onClick={() => cancelarCobertura(folga)} className="text-[11px] text-gray-500 hover:text-red-600">Remover cobertura</button>
                                     )}
-                                    {/* Cancelar falta segue a mesma regra de registrar,
-                                        senão a restrição não valeria de nada.
-                                        Folga só até o próprio dia dela. */}
-                                    {folga && (ehFalta(folga) ? podeRegistrarFalta : diaSel >= hojeISO) && (
+                                    {/* Cancelar falta segue a mesma regra de registrar.
+                                        Folga, até o dia dela — e o admin também depois,
+                                        para poder corrigir lançamento errado. */}
+                                    {folga && (ehFalta(folga) ? podeRegistrarFalta : diaSel >= hojeISO || admin) && (
                                       <button onClick={() => removerAusencia(e, diaSel)} className="text-[11px] text-gray-500 hover:text-emerald-700">
                                         Cancelar {rotuloAusencia(folga).toLowerCase()}
                                       </button>
                                     )}
                                     {/* Explica a ausência do botão, em vez de ele
                                         simplesmente sumir sem motivo aparente. */}
-                                    {folga && !ehFalta(folga) && diaSel < hojeISO && (
+                                    {folga && !ehFalta(folga) && diaSel < hojeISO && !admin && (
                                       <span className="text-[11px] text-gray-400">Dia já passou</span>
                                     )}
                                   </div>
