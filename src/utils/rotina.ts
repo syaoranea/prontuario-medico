@@ -96,3 +96,37 @@ export const geraAlerta = (item: RotinaItem, hojeISO: string) => {
   const s = statusPeriodico(item, hojeISO);
   return s.periodica && (s.nuncaFeita || s.diasAtraso > 0);
 };
+
+// ── Itens de marcação automática ─────────────────────────────────────────────
+
+export type TipoAutoCheck = 'acesso' | 'relatorio';
+
+export const AUTO_CHECK_LABEL: Record<TipoAutoCheck, string> = {
+  acesso: 'Acesso ao app no plantão',
+  relatorio: 'Relatório enviado em Encerrar Plantão',
+};
+
+/** Texto sem acento e em minúsculas, para reconhecer o item pela descrição. */
+const simplificar = (t: string) =>
+  (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/**
+ * O item é marcado pelo app em vez de pela técnica?
+ *
+ * O campo `autoCheck` manda. Quando ele não existe — itens criados antes desta
+ * funcionalidade — reconhecemos pela descrição, para os quatro itens de
+ * presença e relatório já cadastrados funcionarem sem precisar reeditar nada.
+ */
+export const autoCheckDe = (item: Pick<RotinaItem, 'autoCheck' | 'descricao'>): TipoAutoCheck | null => {
+  if (item.autoCheck === 'nenhum') return null;
+  if (item.autoCheck === 'acesso' || item.autoCheck === 'relatorio') return item.autoCheck;
+
+  const d = simplificar(item.descricao);
+  if (d.includes('acessar aplicativo')) return 'acesso';
+  if (d.includes('enviar evolucao') || d.includes('relatorio do plantao')) return 'relatorio';
+  return null;
+};
+
+/** A rotina fala em manhã/noite; a escala e o plantão, em diurno/noturno. */
+export const turnoDoPlantao = (turnoRotina: 'manha' | 'noite'): 'diurno' | 'noturno' =>
+  turnoRotina === 'noite' ? 'noturno' : 'diurno';

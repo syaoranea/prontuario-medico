@@ -8,7 +8,7 @@ import {
   MessageSquare, Repeat, CheckCheck
 } from 'lucide-react';
 import {
-  collection, getDocs, addDoc, updateDoc, deleteDoc,
+  collection, getDocs, getDoc, addDoc, updateDoc, deleteDoc,
   doc, setDoc, query, where, orderBy, writeBatch
 } from 'firebase/firestore';
 
@@ -22,8 +22,10 @@ import { useAuditoria } from '../config/auditoria';
 import { useAuth } from '../config/auth/authContext';
 import { formatarDataHoraBR, formatarDataBR, paraISO } from '../utils/datas';
 import { normalizarNome } from '../utils/texto';
+import { carregarEquipe } from '../utils/equipe';
 import {
-  PERIODICIDADES, apareceNoChecklist, ehPeriodica, labelPeriodicidade, statusPeriodico,
+  AUTO_CHECK_LABEL, PERIODICIDADES, apareceNoChecklist, autoCheckDe, ehPeriodica,
+  labelPeriodicidade, statusPeriodico, turnoDoPlantao,
 } from '../utils/rotina';
 
 // ── Seed data (routine from the patient's home care plan) ──────────────────────
@@ -212,6 +214,10 @@ const RotinaCuidados: React.FC = () => {
   const [filtroTecnicoObs, setFiltroTecnicoObs] = useState<string>('todos');
   const [marcandoLidas, setMarcandoLidas] = useState(false);
 
+  // Fatos que o app verifica sozinho para o plantão aberto no checklist.
+  const [autoAcesso, setAutoAcesso] = useState<{ ok: boolean; por: string } | null>(null);
+  const [autoRelatorio, setAutoRelatorio] = useState<{ ok: boolean; por: string } | null>(null);
+
   // Placar: sub-abas e avaliação por tarefa
   const [abaPlacar, setAbaPlacar] = useState<'ranking' | 'avaliacao'>('ranking');
   const [avaliacoes, setAvaliacoes] = useState<Record<string, AvaliacaoTarefa>>({});
@@ -226,16 +232,9 @@ const RotinaCuidados: React.FC = () => {
   // Técnicos de plantão
   const [tecnicos, setTecnicos] = useState<Tecnico[]>([]);
   const [carregandoTecnicos, setCarregandoTecnicos] = useState(true);
-  const [modalTecnicoAberto, setModalTecnicoAberto] = useState(false);
-  const [salvandoTecnico, setSalvandoTecnico] = useState(false);
-  const [tecnicoEditandoId, setTecnicoEditandoId] = useState<string | null>(null);
-  const [formTecnico, setFormTecnico] = useState<Omit<Tecnico, 'id'>>({
-    nome: '',
-    telefone: '',
-    registro: '',
-    turnoPreferencial: 'ambos',
-    ativo: true,
-  });
+  // Cadastros antigos da coleção `tecnicos` que não acharam par em
+  // `membrosEquipe` pelo nome — precisam da atenção do admin.
+  const [legadosOrfaos, setLegadosOrfaos] = useState<Tecnico[]>([]);
   const [modo, setModo] = useState<'paciente' | 'auxiliar'>('paciente');
   const [turnoAtivo, setTurnoAtivo] = useState<'manha' | 'noite'>('manha');
 
@@ -273,6 +272,7 @@ const RotinaCuidados: React.FC = () => {
     descricao: '',
     responsavel: 'tecnico' as RotinaItem['responsavel'],
     periodicidade: 0,
+    autoCheck: 'nenhum' as NonNullable<RotinaItem['autoCheck']>,
   });
 
   // Feedback
@@ -328,6 +328,28 @@ const RotinaCuidados: React.FC = () => {
     }
   };
 
+  /**
+   * Busca os dois fatos que marcam itens sozinhos:
+   * alguém da equipe abriu o app naquele plantão, e o relatório foi enviado.
+   */
+  const carregarFatosAutomaticos = async (data: string, turnoRotina: 'manha' | 'noite') => {
+    const turno = turnoDoPlantao(turnoRotina);
+    try {
+      const [acessos, encerrado] = await Promise.all([
+        getDocs(query(collection(db, 'acessos'), where('data', '==', data), where('turno', '==', turno))),
+        getDoc(doc(db, 'plantoes-encerrados', `${data}_${turno}`)),
+      ]);
+      const quemAcessou = acessos.docs.map(d => (d.data() as { nome?: string }).nome).filter(Boolean);
+      setAutoAcesso({ ok: quemAcessou.length > 0, por: quemAcessou.join(', ') });
+      const enc = encerrado.data() as { tecnicoNome?: string } | undefined;
+      setAutoRelatorio({ ok: encerrado.exists(), por: enc?.tecnicoNome ?? '' });
+    } catch (err) {
+      console.error('Erro ao verificar os itens automáticos:', err);
+      setAutoAcesso(null);
+      setAutoRelatorio(null);
+    }
+  };
+
   // ── Load existing checklist for date+shift ───────────────────────────────────
   const carregarExecucaoExistente = async (data: string, turno: string) => {
     try {
@@ -370,15 +392,24 @@ const RotinaCuidados: React.FC = () => {
     }
   };
 
-  // ── CRUD de técnicos de plantão ───────────────────────────────────────────
+  // ── Plantonistas (base única: membrosEquipe com papel `tecnico`) ──────────
   const carregarTecnicos = async () => {
     setCarregandoTecnicos(true);
     try {
-      const snap = await getDocs(collection(db, 'tecnicos'));
-      const dados = snap.docs
-        .map(d => ({ id: d.id, ...(d.data() as Omit<Tecnico, 'id'>) }))
+      const equipe = await carregarEquipe();
+      // `id` aqui é o uid: a mesma identidade usada no login e na escala.
+      const dados: Tecnico[] = equipe.tecnicos
+        .map(m => ({
+          id: m.uid,
+          nome: m.nome,
+          telefone: m.celular,
+          registro: m.registro,
+          turnoPreferencial: m.turnoPreferencial,
+          ativo: m.ativo !== false,
+        }))
         .sort((a, b) => a.nome.localeCompare(b.nome));
       setTecnicos(dados);
+      setLegadosOrfaos(equipe.legadosOrfaos);
     } catch (err) {
       console.error('Erro ao carregar técnicos:', err);
     } finally {
@@ -386,64 +417,6 @@ const RotinaCuidados: React.FC = () => {
     }
   };
 
-  const abrirNovoTecnico = () => {
-    setTecnicoEditandoId(null);
-    setFormTecnico({ nome: '', telefone: '', registro: '', turnoPreferencial: 'ambos', ativo: true });
-    setModalTecnicoAberto(true);
-  };
-
-  const abrirEdicaoTecnico = (t: Tecnico) => {
-    setTecnicoEditandoId(t.id);
-    setFormTecnico({
-      nome: t.nome,
-      telefone: t.telefone ?? '',
-      registro: t.registro ?? '',
-      turnoPreferencial: t.turnoPreferencial ?? 'ambos',
-      ativo: t.ativo,
-    });
-    setModalTecnicoAberto(true);
-  };
-
-  const salvarTecnico = async () => {
-    if (!formTecnico.nome.trim()) { mostrarFeedback('erro', 'Informe o nome do técnico.'); return; }
-    setSalvandoTecnico(true);
-    try {
-      if (tecnicoEditandoId) {
-        await updateDoc(doc(db, 'tecnicos', tecnicoEditandoId), { ...formTecnico, nome: formTecnico.nome.trim() });
-        registrar('editar', 'tecnico', tecnicoEditandoId, formTecnico.nome.trim());
-      } else {
-        const ref = await addDoc(collection(db, 'tecnicos'), { ...formTecnico, nome: formTecnico.nome.trim() });
-        registrar('criar', 'tecnico', ref.id, formTecnico.nome.trim());
-      }
-      setModalTecnicoAberto(false);
-      await carregarTecnicos();
-      mostrarFeedback('ok', tecnicoEditandoId ? 'Técnico atualizado.' : 'Técnico cadastrado.');
-    } catch (err) {
-      console.error('Erro ao salvar técnico:', err);
-      mostrarFeedback('erro', 'Erro ao salvar técnico.');
-    } finally {
-      setSalvandoTecnico(false);
-    }
-  };
-
-  const excluirTecnico = async (t: Tecnico) => {
-    const ok = await confirmar({
-      titulo: 'Excluir técnico',
-      mensagem: `Excluir ${t.nome} da lista de técnicos? Os plantões já registrados com esse nome não são afetados.`,
-      textoConfirmar: 'Excluir',
-      destrutivo: true,
-    });
-    if (!ok) return;
-    try {
-      await deleteDoc(doc(db, 'tecnicos', t.id));
-      registrar('excluir', 'tecnico', t.id, t.nome);
-      await carregarTecnicos();
-      mostrarFeedback('ok', 'Técnico removido.');
-    } catch (err) {
-      console.error('Erro ao excluir técnico:', err);
-      mostrarFeedback('erro', 'Erro ao excluir técnico.');
-    }
-  };
 
   const tecnicosAtivos = tecnicos.filter(t => t.ativo);
 
@@ -682,19 +655,22 @@ const RotinaCuidados: React.FC = () => {
   };
 
   useEffect(() => {
-    if (abaAtiva === 'checklist') carregarExecucaoExistente(dataChecklist, turnoChecklist);
+    if (abaAtiva === 'checklist') {
+      carregarExecucaoExistente(dataChecklist, turnoChecklist);
+      carregarFatosAutomaticos(dataChecklist, turnoChecklist);
+    }
   }, [dataChecklist, turnoChecklist, abaAtiva]);
 
   // ── CRUD routine items ──────────────────────────────────────────────────────
   const abrirModalNovo = () => {
     setItemEditandoId(null);
-    setFormItem({ turno: turnoAtivo, secao: '', horario: '', descricao: '', responsavel: 'tecnico', periodicidade: 0 });
+    setFormItem({ turno: turnoAtivo, secao: '', horario: '', descricao: '', responsavel: 'tecnico', periodicidade: 0, autoCheck: 'nenhum' });
     setModalAberto(true);
   };
 
   const abrirModalEditar = (item: RotinaItem) => {
     setItemEditandoId(item.id);
-    setFormItem({ turno: item.turno, secao: item.secao, horario: item.horario, descricao: item.descricao, responsavel: item.responsavel, periodicidade: item.periodicidade ?? 0 });
+    setFormItem({ turno: item.turno, secao: item.secao, horario: item.horario, descricao: item.descricao, responsavel: item.responsavel, periodicidade: item.periodicidade ?? 0, autoCheck: autoCheckDe(item) ?? 'nenhum' });
     setModalAberto(true);
   };
 
@@ -836,7 +812,8 @@ const RotinaCuidados: React.FC = () => {
         const check = checkMap[item.id];
         const registro: ItemExecucao = {
           rotinaItemId: item.id,
-          concluido: check?.concluido ?? false,
+          // Item automático grava o fato verificado, não o que está no checkMap.
+          concluido: estadoDoItem(item).concluido,
           observacao: check?.observacao ?? '',
         };
         // O Firestore rejeita `undefined`: só inclui o que existe.
@@ -996,12 +973,24 @@ const RotinaCuidados: React.FC = () => {
     return secoes;
   };
 
+  /**
+   * Estado de um item no checklist. Item automático não é opinião da técnica:
+   * é o fato verificado, e por isso não é clicável. Os demais seguem o
+   * `checkMap`, que é o que ela marca.
+   */
+  const estadoDoItem = (item: RotinaItem) => {
+    const auto = autoCheckDe(item);
+    if (!auto) return { auto: null as null | 'acesso' | 'relatorio', concluido: !!checkMap[item.id]?.concluido, por: '' };
+    const fato = auto === 'acesso' ? autoAcesso : autoRelatorio;
+    return { auto, concluido: !!fato?.ok, por: fato?.por ?? '' };
+  };
+
   const progressoChecklist = () => {
     const itensTurno = itens.filter(
       i => i.turno === turnoChecklist && i.ativo && apareceNoChecklist(i, dataChecklist || hoje())
     );
-    const concluidos = itensTurno.filter(i => checkMap[i.id]?.concluido).length;
-    const conferidos = itensTurno.filter(i => checkMap[i.id]?.concluido && checkMap[i.id]?.conferido).length;
+    const concluidos = itensTurno.filter(i => estadoDoItem(i).concluido).length;
+    const conferidos = itensTurno.filter(i => estadoDoItem(i).concluido && checkMap[i.id]?.conferido).length;
     return { concluidos, conferidos, total: itensTurno.length };
   };
 
@@ -1183,6 +1172,11 @@ const RotinaCuidados: React.FC = () => {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2 mb-1 flex-wrap">
                               <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${resp.color}`}>{resp.label}</span>
+                              {autoCheckDe(item) && (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 inline-flex items-center gap-1" title={AUTO_CHECK_LABEL[autoCheckDe(item)!]}>
+                                  <Zap size={10} /> automático
+                                </span>
+                              )}
                               {ehPeriodica(item) && (() => {
                                 const st = statusPeriodico(item, hoje());
                                 return (
@@ -1360,6 +1354,7 @@ const RotinaCuidados: React.FC = () => {
                   <div className="bg-white rounded-xl border border-gray-100 divide-y divide-gray-50">
                     {secItems.map(item => {
                       const check = checkMap[item.id] ?? { concluido: false, observacao: '' };
+                      const est = estadoDoItem(item);
                       const resp = RESPONSAVEL_CONFIG[item.responsavel];
                       return (
                         <div
@@ -1371,7 +1366,7 @@ const RotinaCuidados: React.FC = () => {
                             if (admin && dragItemId && dragSecao === secao) reordenarItem(turnoChecklist, secao, dragItemId, item.id);
                             setDragItemId(null); setDragSecao(null); setDragOverId(null);
                           }}
-                          className={`px-4 py-3 transition-colors ${check.concluido ? 'bg-green-50/50' : ''} ${dragOverId === item.id ? 'ring-2 ring-primary-300 ring-inset rounded-lg' : ''} ${dragItemId === item.id ? 'opacity-40' : ''}`}
+                          className={`px-4 py-3 transition-colors ${est.concluido ? 'bg-green-50/50' : ''} ${dragOverId === item.id ? 'ring-2 ring-primary-300 ring-inset rounded-lg' : ''} ${dragItemId === item.id ? 'opacity-40' : ''}`}
                         >
                           <div className="flex items-start gap-3">
                             {/* Reordenar muda a rotina em si: segue só do admin. */}
@@ -1386,13 +1381,30 @@ const RotinaCuidados: React.FC = () => {
                                 <GripVertical size={16} />
                               </span>
                             )}
-                            <button
-                              onClick={() => toggleItem(item.id)}
-                              className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-all ${check.concluido ? 'bg-green-500 border-green-500' : 'border-gray-300 hover:border-primary-400'}`}
-                              title="Check-in da técnica"
-                            >
-                              {check.concluido && <span className="text-white text-xs font-bold">✓</span>}
-                            </button>
+                            {est.auto ? (
+                              // Automático: é fato verificado, não marcação de
+                              // ninguém — por isso não é clicável.
+                              <span
+                                className={`mt-0.5 w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${
+                                  est.concluido ? 'bg-emerald-500' : 'border-2 border-dashed border-gray-300'
+                                }`}
+                                title={
+                                  est.concluido
+                                    ? `${AUTO_CHECK_LABEL[est.auto]}${est.por ? ` — ${est.por}` : ''}`
+                                    : `Aguardando: ${AUTO_CHECK_LABEL[est.auto]}`
+                                }
+                              >
+                                {est.concluido && <Zap size={12} className="text-white" />}
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => toggleItem(item.id)}
+                                className={`mt-0.5 w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 transition-all ${check.concluido ? 'bg-green-500 border-green-500' : 'border-gray-300 hover:border-primary-400'}`}
+                                title="Check-in da técnica"
+                              >
+                                {check.concluido && <span className="text-white text-xs font-bold">✓</span>}
+                              </button>
+                            )}
 
                             {/* Dupla checagem: carimbo do admin sobre o check da
                                 técnica. Quem não é admin vê o estado, mas não mexe. */}
@@ -1405,7 +1417,7 @@ const RotinaCuidados: React.FC = () => {
                               >
                                 <CheckCheck size={13} className="text-white" />
                               </button>
-                            ) : admin && check.concluido ? (
+                            ) : admin && est.concluido ? (
                               <button
                                 onClick={() => toggleConferido(item.id)}
                                 className="mt-0.5 w-5 h-5 rounded-md border-2 border-dashed border-primary-300 text-primary-400 hover:border-primary-500 hover:text-primary-600 flex items-center justify-center shrink-0 transition-all"
@@ -1420,6 +1432,11 @@ const RotinaCuidados: React.FC = () => {
                               <div className="flex items-center gap-2 flex-wrap mb-1">
                                 <span className="text-xs font-mono text-gray-400">{item.horario}</span>
                                 <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${resp.color}`}>{resp.label}</span>
+                              {autoCheckDe(item) && (
+                                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 inline-flex items-center gap-1" title={AUTO_CHECK_LABEL[autoCheckDe(item)!]}>
+                                  <Zap size={10} /> automático
+                                </span>
+                              )}
                               {ehPeriodica(item) && (() => {
                                 const st = statusPeriodico(item, hoje());
                                 return (
@@ -1487,15 +1504,46 @@ const RotinaCuidados: React.FC = () => {
       {/* ── ABA: TÉCNICOS ───────────────────────────────────────────────── */}
       {abaAtiva === 'tecnicos' && temPapel(['admin']) && (
         <div>
-          <div className="flex items-center justify-between mb-4">
-            <p className="text-sm text-gray-500">Técnicos que assumem os plantões. Aparecem como opção ao preencher o checklist.</p>
+          {/* Somente leitura: o cadastro de pessoa vive em Equipe e Acessos,
+              que é a base única. Aqui é consulta do quadro de plantonistas. */}
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <p className="text-sm text-gray-500">
+              Quadro de plantonistas. Quem tem papel <b>técnico</b> em Equipe e Acessos aparece aqui e
+              nas opções do checklist e da escala.
+            </p>
             <button
-              onClick={abrirNovoTecnico}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition-colors shrink-0"
+              onClick={() => navigate('/equipe')}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 text-sm font-medium hover:bg-primary-100 transition-colors shrink-0"
             >
-              <UserPlus size={16} /> Novo técnico
+              <UserPlus size={16} /> Cadastrar em Equipe
             </button>
           </div>
+
+          {/* Sobras do cadastro antigo: a mesma pessoa com nome grafado
+              diferente nas duas bases não casa, e a escala dela fica presa ao
+              id velho. Melhor gritar do que falhar em silêncio. */}
+          {!carregandoTecnicos && legadosOrfaos.length > 0 && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
+              <p className="text-sm font-semibold text-amber-800 flex items-center gap-1.5 mb-1">
+                <AlertTriangle size={15} />
+                {legadosOrfaos.length} cadastro(s) antigo(s) sem correspondência
+              </p>
+              <p className="text-xs text-amber-700 mb-2">
+                Estes nomes existiam no cadastro antigo de técnicos e não encontraram ninguém com o
+                mesmo nome em Equipe e Acessos. A escala e as folgas deles continuam funcionando, mas
+                não se ligam a um login. Cadastre a pessoa em Equipe e Acessos <b>com o nome exatamente
+                igual</b> para unir os dois.
+              </p>
+              <ul className="space-y-0.5">
+                {legadosOrfaos.map(t => (
+                  <li key={t.id} className="text-xs text-gray-700 flex items-center gap-1.5">
+                    <span className="text-amber-500">•</span> {t.nome}
+                    {t.registro && <span className="text-gray-400">· {t.registro}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {carregandoTecnicos ? (
             <div className="flex items-center justify-center py-12 text-gray-400">
@@ -1504,8 +1552,8 @@ const RotinaCuidados: React.FC = () => {
           ) : tecnicos.length === 0 ? (
             <div className="text-center py-16 text-gray-400 bg-white rounded-xl border border-gray-100">
               <Stethoscope size={40} className="mx-auto mb-3 opacity-30" />
-              <p className="text-sm">Nenhum técnico cadastrado ainda.</p>
-              <p className="text-xs mt-1">Cadastre os técnicos para selecioná-los no checklist do plantão.</p>
+              <p className="text-sm">Nenhum plantonista cadastrado ainda.</p>
+              <p className="text-xs mt-1">Em <b>Equipe e Acessos</b>, cadastre a pessoa com o papel <b>técnico</b>.</p>
             </div>
           ) : (
             <div className="bg-white rounded-xl border border-gray-100 divide-y divide-gray-50">
@@ -1527,14 +1575,13 @@ const RotinaCuidados: React.FC = () => {
                       {t.registro && <span className="flex items-center gap-1"><BadgeCheck size={11} /> {t.registro}</span>}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button onClick={() => abrirEdicaoTecnico(t)} className="p-1.5 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors">
-                      <Edit2 size={14} />
-                    </button>
-                    <button onClick={() => excluirTecnico(t)} className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                  <button
+                    onClick={() => navigate('/equipe')}
+                    className="shrink-0 p-1.5 text-gray-400 hover:text-primary-600 hover:bg-primary-50 rounded-lg transition-colors"
+                    title="Editar em Equipe e Acessos"
+                  >
+                    <Edit2 size={14} />
+                  </button>
                 </div>
               ))}
             </div>
@@ -2334,6 +2381,24 @@ const RotinaCuidados: React.FC = () => {
                   </div>
 
                   <div>
+                    <label className="text-xs font-medium text-gray-500 block mb-1">Marcação automática</label>
+                    <select
+                      value={formItem.autoCheck}
+                      onChange={e => setFormItem(p => ({ ...p, autoCheck: e.target.value as typeof p.autoCheck }))}
+                      className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
+                    >
+                      <option value="nenhum">A técnica marca</option>
+                      <option value="acesso">{AUTO_CHECK_LABEL.acesso}</option>
+                      <option value="relatorio">{AUTO_CHECK_LABEL.relatorio}</option>
+                    </select>
+                    {formItem.autoCheck !== 'nenhum' && (
+                      <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1.5 mt-2">
+                        O app marca sozinho quando o fato acontecer. A técnica não consegue marcar nem desmarcar.
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
                     <label className="text-xs font-medium text-gray-500 block mb-1">Repetição</label>
                     <select
                       value={formItem.periodicidade}
@@ -2380,87 +2445,6 @@ const RotinaCuidados: React.FC = () => {
       </Transition>
 
       {/* ── Modal cadastro/edição de técnico ─────────────────────────────── */}
-      {modalTecnicoAberto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setModalTecnicoAberto(false)}>
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="text-base font-semibold text-gray-800">
-                {tecnicoEditandoId ? 'Editar técnico' : 'Novo técnico'}
-              </h2>
-              <button onClick={() => setModalTecnicoAberto(false)} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg">
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-medium text-gray-500 block mb-1">Nome</label>
-                <input
-                  type="text" value={formTecnico.nome} placeholder="Ex: Maria Souza"
-                  onChange={e => setFormTecnico(p => ({ ...p, nome: e.target.value }))}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-gray-500 block mb-1">Telefone</label>
-                  <input
-                    type="text" value={formTecnico.telefone} placeholder="(00) 00000-0000"
-                    onChange={e => setFormTecnico(p => ({ ...p, telefone: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-gray-500 block mb-1">COREN</label>
-                  <input
-                    type="text" value={formTecnico.registro} placeholder="COREN 000000"
-                    onChange={e => setFormTecnico(p => ({ ...p, registro: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-gray-500 block mb-1">Turno preferencial</label>
-                  <select
-                    value={formTecnico.turnoPreferencial}
-                    onChange={e => setFormTecnico(p => ({ ...p, turnoPreferencial: e.target.value as Tecnico['turnoPreferencial'] }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
-                  >
-                    <option value="ambos">Ambos</option>
-                    <option value="manha">Manhã (7h–19h)</option>
-                    <option value="noite">Noite (19h–7h)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-gray-500 block mb-1">Situação</label>
-                  <select
-                    value={formTecnico.ativo ? 'ativo' : 'inativo'}
-                    onChange={e => setFormTecnico(p => ({ ...p, ativo: e.target.value === 'ativo' }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-300"
-                  >
-                    <option value="ativo">Ativo</option>
-                    <option value="inativo">Inativo</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex gap-3 mt-6">
-              <button onClick={() => setModalTecnicoAberto(false)} className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 text-sm text-gray-600 hover:bg-gray-50 transition-colors">
-                Cancelar
-              </button>
-              <button
-                onClick={salvarTecnico} disabled={salvandoTecnico}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition-colors disabled:opacity-50 flex items-center justify-center"
-              >
-                {salvandoTecnico ? <RefreshCw size={15} className="animate-spin" /> : (tecnicoEditandoId ? 'Salvar' : 'Cadastrar')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── Modal conceder pontos extras (admin) ─────────────────────────── */}
       {modalPontosAberto && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setModalPontosAberto(false)}>

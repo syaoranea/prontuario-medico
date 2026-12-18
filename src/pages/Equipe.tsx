@@ -7,16 +7,12 @@ import { getAuth, createUserWithEmailAndPassword, signOut } from 'firebase/auth'
 import { collection, getDocs, setDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db, firebaseConfig } from '../config/firebase';
 import { Papel, PAPEL_LABEL, useAuth } from '../config/auth/authContext';
+import { MembroEquipe } from '../interface/interface';
+import { TURNO_PREFERENCIAL_LABEL } from '../utils/equipe';
 import { useConfirm } from '../components/ConfirmProvider';
 
-interface Membro {
-  uid: string;
-  nome: string;
-  papel: Papel;
-  ativo: boolean;
-  email?: string;
-  celular?: string; // sem DDD
-}
+// A base de pessoas é única: campos de acesso e operacionais no mesmo doc.
+type Membro = MembroEquipe;
 
 const PAPEIS: Papel[] = ['tecnico', 'enfermeiro', 'medico', 'familia', 'admin'];
 
@@ -60,6 +56,9 @@ const Equipe: React.FC = () => {
   const [celular, setCelular] = useState('');
   const [celularOriginal, setCelularOriginal] = useState('');
   const [uidExistente, setUidExistente] = useState('');
+  // Operacionais — só valem para papel `tecnico`
+  const [registro, setRegistro] = useState('');
+  const [turnoPreferencial, setTurnoPreferencial] = useState<'manha' | 'noite' | 'ambos'>('ambos');
 
   const mostrar = (tipo: 'ok' | 'erro', msg: string) => {
     setFeedback({ tipo, msg });
@@ -95,6 +94,8 @@ const Equipe: React.FC = () => {
     setCelular('');
     setCelularOriginal('');
     setUidExistente('');
+    setRegistro('');
+    setTurnoPreferencial('ambos');
   };
 
   const abrirNovo = () => {
@@ -109,6 +110,8 @@ const Equipe: React.FC = () => {
     setEmail(m.email || '');
     setCelular(m.celular || '');
     setCelularOriginal(m.celular || '');
+    setRegistro(m.registro || '');
+    setTurnoPreferencial(m.turnoPreferencial || 'ambos');
     setModalAberto(true);
   };
 
@@ -142,7 +145,15 @@ const Equipe: React.FC = () => {
       // de terceiros exigem Admin SDK no servidor, então não são editáveis aqui.
       const celularLimpo = celular.replace(/\D/g, ''); // só dígitos, sem DDD
       if (editUid) {
-        await updateDoc(doc(db, 'membrosEquipe', editUid), { nome: nome.trim(), papel, celular: celularLimpo });
+        await updateDoc(doc(db, 'membrosEquipe', editUid), {
+          nome: nome.trim(),
+          papel,
+          celular: celularLimpo,
+          // Campos de plantonista só fazem sentido para o técnico; nos outros
+          // papéis são limpos para não ficar lixo de uma troca de papel.
+          registro: papel === 'tecnico' ? registro.trim() : '',
+          turnoPreferencial: papel === 'tecnico' ? turnoPreferencial : '',
+        });
         await sincronizarLoginTelefone(celularLimpo, celularOriginal, email.trim());
         mostrar('ok', 'Membro atualizado.');
         fechar();
@@ -174,6 +185,7 @@ const Equipe: React.FC = () => {
         ativo: true,
         ...(email.trim() ? { email: email.trim() } : {}),
         ...(celularLimpo ? { celular: celularLimpo } : {}),
+        ...(papel === 'tecnico' ? { registro: registro.trim(), turnoPreferencial } : {}),
       });
       await sincronizarLoginTelefone(celularLimpo, '', email.trim());
 
@@ -384,6 +396,36 @@ const Equipe: React.FC = () => {
                   className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
                 />
               </div>
+
+              {/* Dados de plantonista. Ficavam na aba Técnicos da Rotina, numa
+                  segunda base; agora são do mesmo cadastro da pessoa. */}
+              {papel === 'tecnico' && (
+                <div className="rounded-xl border border-green-100 bg-green-50/50 p-3 space-y-3">
+                  <p className="text-xs font-semibold text-green-800 uppercase tracking-wider">Dados de plantonista</p>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">COREN</label>
+                    <input
+                      type="text"
+                      value={registro}
+                      onChange={(e) => setRegistro(e.target.value)}
+                      placeholder="Ex: COREN-SP 123456"
+                      className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Turno preferencial</label>
+                    <select
+                      value={turnoPreferencial}
+                      onChange={(e) => setTurnoPreferencial(e.target.value as typeof turnoPreferencial)}
+                      className="w-full px-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500"
+                    >
+                      {(Object.keys(TURNO_PREFERENCIAL_LABEL) as (keyof typeof TURNO_PREFERENCIAL_LABEL)[]).map((k) => (
+                        <option key={k} value={k}>{TURNO_PREFERENCIAL_LABEL[k]}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
 
               {!editUid && (
                 <>

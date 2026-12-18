@@ -62,6 +62,28 @@ export interface Profissional {
   foto?: string;
 }
 
+/**
+ * Base única de pessoas: acesso e dados operacionais no mesmo documento,
+ * em `membrosEquipe/{uid}`. Quem tem papel `tecnico` é plantonista, e aí os
+ * campos de COREN e turno preferencial passam a valer.
+ */
+export interface MembroEquipe {
+  uid: string;
+  nome: string;
+  papel: 'tecnico' | 'enfermeiro' | 'medico' | 'familia' | 'admin';
+  ativo: boolean;
+  email?: string;
+  celular?: string; // sem DDD
+  // ── Só para papel `tecnico` ──
+  registro?: string; // COREN
+  turnoPreferencial?: 'manha' | 'noite' | 'ambos';
+}
+
+/**
+ * @deprecated Coleção `tecnicos`, substituída por `membrosEquipe`. Continua
+ * sendo lida só para traduzir os ids antigos gravados em escala, folgas e
+ * trocas — nada novo é escrito nela.
+ */
 export interface Tecnico {
   id: string;
   nome: string;
@@ -87,6 +109,28 @@ export interface RotinaItem {
   periodicidade?: number;
   /** Data (YYYY-MM-DD) do último plantão em que a tarefa foi concluída. */
   ultimaConclusao?: string;
+  /**
+   * Marcação automática: em vez da técnica marcar, o app verifica um fato.
+   * `acesso` = alguém da equipe abriu o app durante aquele plantão.
+   * `relatorio` = o relatório foi enviado em Encerrar Plantão.
+   * Ausente = detecta pela descrição (itens antigos); `nenhum` = manual.
+   */
+  autoCheck?: 'acesso' | 'relatorio' | 'nenhum';
+}
+
+/**
+ * Registro de que alguém abriu o app durante um plantão. Um documento por
+ * pessoa por plantão (`{uid}_{data}_{turno}`), gravado no login. É o que
+ * permite marcar sozinho o item "acessar aplicativo para visualizar rotina".
+ */
+export interface AcessoApp {
+  id: string;
+  uid: string;
+  nome: string;
+  data: string;  // ISO do plantão
+  turno: 'diurno' | 'noturno';
+  primeiroEm: string;
+  ultimoEm: string;
 }
 
 export interface ItemExecucao {

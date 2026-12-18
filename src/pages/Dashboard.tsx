@@ -12,7 +12,7 @@ import { useAuth } from '../config/auth/authContext';
 import { ordinalData, formatarDataExtenso, dataFimVigente, faltaMenosDeUmMes, hojeISO, paraISO } from '../utils/datas';
 import { normalizarNome } from '../utils/texto';
 import { geraAlerta, statusPeriodico } from '../utils/rotina';
-import { EscalaItem, Folga, TrocaPlantao, isoDe } from '../utils/escala';
+import { EscalaItem, Folga, TrocaPlantao, chaveFolga, isoDe } from '../utils/escala';
 import { plantoesPendentes as calcularPendentes } from '../utils/plantao';
 import { collection, query, where, orderBy, getDocs, Timestamp, onSnapshot, doc, updateDoc, limit } from 'firebase/firestore';
 import { db } from '../config/firebase';
@@ -290,7 +290,7 @@ const Dashboard: React.FC = () => {
       const mapaFolgas: Record<string, Folga> = {};
       fs.docs.forEach((d) => {
         const x = d.data() as Folga;
-        if (x.tecnicoId && x.data) mapaFolgas[`${x.tecnicoId}_${x.data}`] = { ...x, turno: x.turno || 'diurno' };
+        if (x.tecnicoId && x.data) mapaFolgas[chaveFolga(x.tecnicoId, x.data, x.turno)] = { ...x, id: d.id, turno: x.turno || 'diurno' };
       });
 
       const agora = new Date();

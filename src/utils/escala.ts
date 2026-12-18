@@ -20,6 +20,12 @@ export interface EscalaItem {
 }
 
 export interface Folga {
+  /**
+   * Id do documento no Firestore. Registros antigos usam `{tecnicoId}_{data}`
+   * (sem turno); os novos usam `chaveFolga`. Guardar o id real aqui permite
+   * editar e apagar os antigos sem precisar migrar nada.
+   */
+  id?: string;
   tecnicoId: string;
   tecnicoNome: string;
   data: string; // ISO
@@ -54,6 +60,15 @@ export const vigenteEm = (e: EscalaItem, dataISO: string) =>
   (!e.inicio || dataISO >= e.inicio) && (!e.fim || dataISO <= e.fim);
 
 export const chaveSlot = (tecnicoId: string, data: string, turno: string) => `${tecnicoId}_${data}_${turno}`;
+
+/**
+ * Chave de uma ausência. O turno faz parte dela: uma técnica escalada no
+ * diurno E no noturno do mesmo dia pode folgar em um sem folgar no outro.
+ * Antes a chave era só `{tecnicoId}_{data}`, e pedir folga num turno tirava
+ * a pessoa dos dois.
+ */
+export const chaveFolga = (tecnicoId: string, data: string, turno: string) =>
+  `${tecnicoId}_${data}_${turno || 'diurno'}`;
 
 export const ehFalta = (f?: Folga) => f?.tipo === 'falta';
 export const rotuloAusencia = (f?: Folga) => (ehFalta(f) ? 'Falta' : 'Folga');
@@ -106,7 +121,7 @@ export const escaladosEm = (
     if (e.paridade !== paridade) return;
     if (!vigenteEm(e, dataISO)) return;
     const tid = tecnicoIdDe(e);
-    if (folgas[`${tid}_${dataISO}`]) return;                    // de folga ou faltou
+    if (folgas[chaveFolga(tid, dataISO, turno)]) return;        // de folga ou faltou NESTE turno
     if (saiuPorTroca.has(chaveSlot(tid, dataISO, turno))) return; // cedeu por troca
     lista.push({ tecnicoId: tid, nome: e.tecnicoNome, origem: 'escala' });
   });

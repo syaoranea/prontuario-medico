@@ -150,6 +150,14 @@ service cloud.firestore {
       allow write: if equipeClinica();
     }
 
+    // Acesso ao app durante um plantão. Cada um carimba o próprio: é prova de
+    // presença, então ninguém grava em nome de outro e nada é apagado.
+    match /acessos/{doc} {
+      allow read: if membroAtivo();
+      allow create, update: if membroAtivo() && request.resource.data.uid == request.auth.uid;
+      allow delete: if false;
+    }
+
     // ── Suprimentos ─────────────────────────────────────────────────────────
     // Cadastro do item (nome, consumo diário, alerta): só admin mexe.
     match /suprimentos/{doc} {

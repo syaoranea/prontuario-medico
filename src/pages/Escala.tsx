@@ -12,10 +12,11 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useAuditoria } from '../config/auditoria';
 import { formatarDataBR } from '../utils/datas';
 import {
-  EscalaItem, Folga, TrocaPlantao, chaveSlot, ehFalta, iniciaisDe, isoDe,
+  EscalaItem, Folga, TrocaPlantao, chaveFolga, chaveSlot, ehFalta, iniciaisDe, isoDe,
   rotuloAusencia, rotuloTurno, tecnicoIdDe, vigenteEm,
 } from '../utils/escala';
 import CalendarioPlantoes from '../components/CalendarioPlantoes';
+import { carregarEquipe, normalizarEscala, normalizarFolga, normalizarTroca } from '../utils/equipe';
 
 const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -86,23 +87,37 @@ const Escala: React.FC = () => {
   const carregar = async () => {
     setCarregando(true);
     try {
-      const [ts, es, fs, trs] = await Promise.all([
-        getDocs(collection(db, 'tecnicos')),
+      const [equipe, es, fs, trs] = await Promise.all([
+        carregarEquipe(),
         getDocs(collection(db, 'escala')),
         getDocs(collection(db, 'folgas')),
         getDocs(collection(db, 'trocas')),
       ]);
-      setTecnicos(
-        ts.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Tecnico, 'id'>) })).filter((t) => t.ativo !== false)
+      const { idLegado } = equipe;
+
+      // A lista de plantonistas agora vem da base única; o `id` aqui é o uid.
+      setTecnicos(equipe.tecnicos.map((m) => ({
+        id: m.uid,
+        nome: m.nome,
+        registro: m.registro,
+        turnoPreferencial: m.turnoPreferencial,
+        ativo: m.ativo !== false,
+      })));
+
+      // Tudo que vem do banco é traduzido para uid na leitura, então daqui para
+      // baixo não existe mais id antigo.
+      setEscala(
+        es.docs
+          .map((d) => normalizarEscala({ id: d.id, ...(d.data() as Omit<EscalaItem, 'id'>) }, idLegado))
+          .sort((a, b) => a.tecnicoNome.localeCompare(b.tecnicoNome))
       );
-      setEscala(es.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EscalaItem, 'id'>) })).sort((a, b) => a.tecnicoNome.localeCompare(b.tecnicoNome)));
       const map: Record<string, Folga> = {};
       fs.docs.forEach((d) => {
-        const x = d.data() as Folga;
-        if (x.tecnicoId && x.data) map[`${x.tecnicoId}_${x.data}`] = { ...x, turno: x.turno || 'diurno' };
+        const x = normalizarFolga(d.data() as Folga, idLegado);
+        if (x.tecnicoId && x.data) map[chaveFolga(x.tecnicoId, x.data, x.turno)] = { ...x, id: d.id, turno: x.turno || 'diurno' };
       });
       setFolgas(map);
-      setTrocas(trs.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TrocaPlantao, 'id'>) })));
+      setTrocas(trs.docs.map((d) => normalizarTroca({ id: d.id, ...(d.data() as Omit<TrocaPlantao, 'id'>) }, idLegado)));
     } catch (e) {
       console.error('Erro ao carregar escala:', e);
       notificar('erro', 'Erro ao carregar a escala.');
@@ -317,9 +332,14 @@ const Escala: React.FC = () => {
     tipo: 'folga' | 'falta',
     extras?: { avisou?: boolean; motivo?: string }
   ) => {
-    const key = `${tecnicoIdDe(item)}_${dataISO}`;
+    const turno = item.turno || 'diurno';
+    const key = chaveFolga(tecnicoIdDe(item), dataISO, turno);
+    // Se já existe um registro antigo (chave sem turno), reaproveita o id dele
+    // em vez de criar um segundo documento para a mesma ausência.
+    const docId = folgas[key]?.id ?? key;
     try {
       const nova: Folga = {
+        id: docId,
         tecnicoId: tecnicoIdDe(item),
         tecnicoNome: item.tecnicoNome,
         data: dataISO,
@@ -328,7 +348,7 @@ const Escala: React.FC = () => {
         // O Firestore rejeita undefined: só manda o que existe.
         ...(tipo === 'falta' ? { avisou: !!extras?.avisou, motivo: (extras?.motivo ?? '').trim() } : {}),
       };
-      await setDoc(doc(db, 'folgas', key), nova);
+      await setDoc(doc(db, 'folgas', docId), nova);
       setFolgas((prev) => ({ ...prev, [key]: nova }));
       registrar(
         'criar',
@@ -346,7 +366,7 @@ const Escala: React.FC = () => {
   };
 
   const removerAusencia = async (item: EscalaItem, dataISO: string) => {
-    const key = `${tecnicoIdDe(item)}_${dataISO}`;
+    const key = chaveFolga(tecnicoIdDe(item), dataISO, item.turno || 'diurno');
     const atual = folgas[key];
 
     // Folga passada é histórico: a equipe só cancela até o próprio dia dela.
@@ -381,7 +401,8 @@ const Escala: React.FC = () => {
     }
 
     try {
-      await deleteDoc(doc(db, 'folgas', key));
+      // Registro antigo tem id sem turno: apaga pelo id real, não pela chave.
+      await deleteDoc(doc(db, 'folgas', atual?.id ?? key));
       setFolgas((prev) => { const n = { ...prev }; delete n[key]; return n; });
       registrar(
         'excluir',
@@ -398,10 +419,10 @@ const Escala: React.FC = () => {
   const fazerCobertura = async (folga: Folga, tecnicoCoberturaId: string) => {
     const t = tecnicos.find((x) => x.id === tecnicoCoberturaId);
     if (!t) { notificar('erro', 'Selecione quem vai cobrir.'); return; }
-    const key = `${folga.tecnicoId}_${folga.data}`;
+    const key = chaveFolga(folga.tecnicoId, folga.data, folga.turno);
     const atualizada: Folga = { ...folga, cobertoPor: t.id, cobertoPorNome: t.nome };
     try {
-      await setDoc(doc(db, 'folgas', key), atualizada);
+      await setDoc(doc(db, 'folgas', folga.id ?? key), atualizada);
       setFolgas((prev) => ({ ...prev, [key]: atualizada }));
       registrar('editar', 'escala', key, `Cobertura: ${t.nome} cobre ${folga.tecnicoNome} · ${formatarDataBR(folga.data)}`);
       setCoberturaPara(null);
@@ -530,10 +551,10 @@ const Escala: React.FC = () => {
   };
 
   const cancelarCobertura = async (folga: Folga) => {
-    const key = `${folga.tecnicoId}_${folga.data}`;
-    const base: Folga = { tecnicoId: folga.tecnicoId, tecnicoNome: folga.tecnicoNome, data: folga.data, turno: folga.turno };
+    const key = chaveFolga(folga.tecnicoId, folga.data, folga.turno);
+    const base: Folga = { id: folga.id, tecnicoId: folga.tecnicoId, tecnicoNome: folga.tecnicoNome, data: folga.data, turno: folga.turno };
     try {
-      await setDoc(doc(db, 'folgas', key), base); // sobrescreve removendo a cobertura
+      await setDoc(doc(db, 'folgas', folga.id ?? key), base); // sobrescreve removendo a cobertura
       setFolgas((prev) => ({ ...prev, [key]: base }));
       registrar('editar', 'escala', key, `Cobertura cancelada · ${folga.tecnicoNome} · ${formatarDataBR(folga.data)}`);
     } catch (e) {
@@ -755,16 +776,17 @@ const Escala: React.FC = () => {
       {/* Modal: Nova escala */}
       {modalCad && admin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setModalCad(false)}>
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-5">
+          {/* h-[80vh] + flex-col: o cabeçalho fica fixo e só o corpo rola. */}
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-6 pb-4 border-b border-gray-100 shrink-0">
               <h2 className="text-base font-semibold text-gray-800">Escalar técnico</h2>
               <button onClick={() => setModalCad(false)} className="text-gray-400 hover:text-gray-600 p-1 rounded-lg"><X size={18} /></button>
             </div>
 
             {tecnicos.length === 0 ? (
-              <p className="text-sm text-gray-500">Nenhum técnico cadastrado. Cadastre em <b>Rotina Home Care › Técnicos</b> primeiro.</p>
+              <p className="text-sm text-gray-500 p-6">Nenhum técnico cadastrado. Cadastre em <b>Rotina Home Care › Técnicos</b> primeiro.</p>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-4 p-6 pt-5 overflow-y-auto flex-1">
                 <div>
                   <label className="text-xs font-medium text-gray-500 block mb-1">Técnico</label>
                   <select
@@ -840,7 +862,9 @@ const Escala: React.FC = () => {
                     <p className="text-[11px] text-gray-400 mb-2">
                       Períodos encerrados. O calendário dos dias passados continua mostrando estes técnicos.
                     </p>
-                    <div className="space-y-1.5">
+                    {/* Rolagem própria: o histórico cresce sem empurrar o resto
+                        do formulário para fora da vista. */}
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                       {escalaEncerrada.map((e) => (
                         <div key={e.id} className="text-sm text-gray-500">
                           <b className="px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">{e.inicial}</b> {e.tecnicoNome} ·{' '}
@@ -930,7 +954,7 @@ const Escala: React.FC = () => {
                       ) : (
                         <div className="space-y-2">
                           {lista.map((e) => {
-                            const key = `${tecnicoIdDe(e)}_${diaSel}`;
+                            const key = chaveFolga(tecnicoIdDe(e), diaSel, turno);
                             const folga = folgas[key];
                             const editandoCob = coberturaPara === key;
                             // Chegou o dia da folga e ninguém confirmou cobertura.

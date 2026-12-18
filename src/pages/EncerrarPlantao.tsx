@@ -12,9 +12,10 @@ import { PlantaoEncerrado } from '../interface/interface';
 import { formatarDataBR } from '../utils/datas';
 import { normalizarNome } from '../utils/texto';
 import {
-  EscalaItem, Folga, TrocaPlantao, Turno, escaladosEm, rotuloTurno,
+  EscalaItem, Folga, TrocaPlantao, Turno, chaveFolga, escaladosEm, rotuloTurno,
 } from '../utils/escala';
 import { plantaoDeAgora } from '../utils/plantao';
+import { carregarEquipe, normalizarEscala, normalizarFolga, normalizarTroca } from '../utils/equipe';
 import { enviarAnexoPlantao, envioConfigurado } from '../utils/upload';
 import CalendarioPlantoes from '../components/CalendarioPlantoes';
 
@@ -56,20 +57,22 @@ const EncerrarPlantao: React.FC = () => {
   const carregar = async () => {
     setCarregando(true);
     try {
-      const [es, fs, trs, pes] = await Promise.all([
+      const [equipe, es, fs, trs, pes] = await Promise.all([
+        carregarEquipe(),
         getDocs(collection(db, 'escala')),
         getDocs(collection(db, 'folgas')),
         getDocs(collection(db, 'trocas')),
         getDocs(collection(db, 'plantoes-encerrados')),
       ]);
-      setEscala(es.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EscalaItem, 'id'>) })));
+      const { idLegado } = equipe;
+      setEscala(es.docs.map((d) => normalizarEscala({ id: d.id, ...(d.data() as Omit<EscalaItem, 'id'>) }, idLegado)));
       const mapaFolgas: Record<string, Folga> = {};
       fs.docs.forEach((d) => {
-        const x = d.data() as Folga;
-        if (x.tecnicoId && x.data) mapaFolgas[`${x.tecnicoId}_${x.data}`] = { ...x, turno: x.turno || 'diurno' };
+        const x = normalizarFolga(d.data() as Folga, idLegado);
+        if (x.tecnicoId && x.data) mapaFolgas[chaveFolga(x.tecnicoId, x.data, x.turno)] = { ...x, id: d.id, turno: x.turno || 'diurno' };
       });
       setFolgas(mapaFolgas);
-      setTrocas(trs.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TrocaPlantao, 'id'>) })));
+      setTrocas(trs.docs.map((d) => normalizarTroca({ id: d.id, ...(d.data() as Omit<TrocaPlantao, 'id'>) }, idLegado)));
       const mapaEnc: Record<string, PlantaoEncerrado> = {};
       pes.docs.forEach((d) => { mapaEnc[d.id] = { id: d.id, ...(d.data() as Omit<PlantaoEncerrado, 'id'>) }; });
       setEncerrados(mapaEnc);
@@ -92,11 +95,15 @@ const EncerrarPlantao: React.FC = () => {
     [escala, folgas, trocas, dataPlantao, turnoPlantao]
   );
 
-  /** O plantão selecionado é meu, pela escala? Casa por nome — a escala usa os
-   *  ids da coleção `tecnicos`, e o login vive em `membrosEquipe`. */
+  /**
+   * O plantão é meu, pela escala? Agora a comparação é por **uid**: a escala e
+   * o login passaram a usar a mesma identidade (`membrosEquipe`). O casamento
+   * por nome fica só como rede de segurança para registro antigo cujo id não
+   * achou par na tradução.
+   */
   const souEuEscalado = useMemo(
-    () => !!meuNome && esperados.some((x) => normalizarNome(x.nome) === meuNome),
-    [esperados, meuNome]
+    () => esperados.some((x) => (user && x.tecnicoId === user.uid) || (!!meuNome && normalizarNome(x.nome) === meuNome)),
+    [esperados, meuNome, user]
   );
 
   const chavePlantao = `${dataPlantao}_${turnoPlantao}`;

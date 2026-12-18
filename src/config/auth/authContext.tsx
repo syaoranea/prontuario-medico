@@ -5,7 +5,7 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 
 export type Papel = 'tecnico' | 'enfermeiro' | 'medico' | 'familia' | 'admin';
@@ -29,6 +29,49 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
+/**
+ * Registra que esta pessoa abriu o app durante o plantão que está correndo.
+ * Um documento por pessoa por plantão: reabrir o app no mesmo turno só move
+ * `ultimoEm`. É best-effort — falhar aqui nunca pode impedir o login.
+ */
+const registrarAcesso = async (uid: string, nome: string) => {
+  try {
+    const agora = new Date();
+    const h = agora.getHours();
+    // Diurno 7h–19h; noturno 19h–7h, e de madrugada o plantão é o de ONTEM.
+    let turno: 'diurno' | 'noturno';
+    const dia = new Date(agora);
+    if (h >= 7 && h < 19) {
+      turno = 'diurno';
+    } else {
+      turno = 'noturno';
+      if (h < 7) dia.setDate(dia.getDate() - 1);
+    }
+    const data = `${dia.getFullYear()}-${String(dia.getMonth() + 1).padStart(2, '0')}-${String(dia.getDate()).padStart(2, '0')}`;
+
+    const ref = doc(db, 'acessos', `${uid}_${data}_${turno}`);
+    const existente = await getDoc(ref);
+
+    await setDoc(
+      ref,
+      {
+        uid,
+        nome,
+        data,
+        turno,
+        // `merge` sobrescreve o que for enviado, então primeiroEm só vai na
+        // criação — senão todo acesso apagaria a hora em que o plantão começou.
+        ...(existente.exists() ? {} : { primeiroEm: agora.toISOString() }),
+        ultimoEm: agora.toISOString(),
+        atualizadoEm: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (e) {
+    console.warn('Não foi possível registrar o acesso:', e);
+  }
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [perfil, setPerfil] = useState<PerfilEquipe | null>(null);
@@ -51,6 +94,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setErroPerfil('Seu acesso está desativado. Contate o administrador.');
             } else {
               setPerfil(dados);
+              // Carimba a presença no plantão corrente. Só para técnico: é o
+              // que alimenta o item automático "acessar aplicativo" na rotina.
+              if (dados.papel === 'tecnico') registrarAcesso(u.uid, dados.nome);
             }
           } else {
             setPerfil(null);
